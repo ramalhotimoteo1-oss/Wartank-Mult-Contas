@@ -54,7 +54,7 @@ case "$1" in
 esac
 
 if [ -n "$1" ]; then
-  grep -q "^$1|" "$ACCOUNTS" 2>/dev/null || { echo "  conta '$1' nao existe. Use ./setup.sh"; exit 1; }
+  U="$1" awk -F'|' '$1==ENVIRON["U"]{f=1} END{exit !f}' "$ACCOUNTS" 2>/dev/null || { echo "  conta '$1' nao existe. Use ./setup.sh"; exit 1; }
   start_one "$1"
   exit 0
 fi
