@@ -66,7 +66,7 @@ Menu:
 
 A password não aparece enquanto escreves. As contas ficam em `~/.wartank/accounts.conf` (permissão 600), no formato `USUARIO|base64(login=...&password=...)`. Base64 não é encriptação: protege contra leitura casual, não contra quem tem acesso ao teu utilizador do sistema.
 
-O username só pode ter letras, números, `_`, `.` e `-`.
+O username pode ter espaços (ex.: `Omega Prime`), mas não `|` nem `/`. Nos comandos, usa aspas: `./play.sh "Omega Prime"`.
 
 ---
 
