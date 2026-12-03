@@ -9,7 +9,7 @@ USERNAME="$1"
 
 [ -n "$USERNAME" ] || { echo "uso: worker.sh USUARIO"; exit 1; }
 
-creds=$(grep -m1 "^${USERNAME}|" "$ACCOUNTS" 2>/dev/null | cut -d'|' -f2-)
+creds=$(U="$USERNAME" awk -F'|' '$1==ENVIRON["U"]{print $2; exit}' "$ACCOUNTS" 2>/dev/null)
 [ -n "$creds" ] || { echo "conta '$USERNAME' nao encontrada em $ACCOUNTS"; exit 1; }
 
 ACC_DIR="$WT_HOME/accounts/$USERNAME"
