@@ -82,4 +82,3 @@ config_menu() {
     sleep 0.3s
   done
 }
- 
