@@ -8,6 +8,10 @@ ACCOUNTS="$WT_HOME/accounts.conf"
 mkdir -p "$WT_HOME/accounts" "$WT_HOME/status"
 touch "$ACCOUNTS"; chmod 600 "$ACCOUNTS"
 
+# Busca/remocao por nome exato (aceita espacos e simbolos; sem regex)
+has_account() { U="$1" awk -F'|' '$1==ENVIRON["U"]{f=1} END{exit !f}' "$ACCOUNTS"; }
+del_account() { U="$1" awk -F'|' '$1!=ENVIRON["U"]' "$ACCOUNTS" > "$ACCOUNTS.new" && mv "$ACCOUNTS.new" "$ACCOUNTS"; chmod 600 "$ACCOUNTS"; }
+
 list_accounts() {
   if [ ! -s "$ACCOUNTS" ]; then echo "  (nenhuma conta)"; return; fi
   local i=0 u st pid
@@ -25,10 +29,10 @@ add_account() {
   local u p
   printf "  Username: "; read -r u
   [ -z "$u" ] && { echo "  username vazio"; return; }
-  case "$u" in *[!A-Za-z0-9_.-]*) echo "  username so pode ter letras, numeros, _ . -"; return;; esac
+  case "$u" in *"|"*|*"/"*) echo "  username nao pode ter | ou /"; return;; esac
   printf "  Password: "; read -r -s p; echo
   [ -z "$p" ] && { echo "  password vazia"; return; }
-  sed -i "/^${u}|/d" "$ACCOUNTS"
+  del_account "$u"
   printf '%s|%s\n' "$u" "$(printf '%s' "login=${u}&password=${p}" | base64 -w 0)" >> "$ACCOUNTS"
   rm -f "$WT_HOME/accounts/$u/tmp/cookies.txt"
   echo "  conta '$u' guardada"
@@ -38,8 +42,8 @@ remove_account() {
   local u
   printf "  Username a remover: "; read -r u
   [ -z "$u" ] && return
-  grep -q "^${u}|" "$ACCOUNTS" || { echo "  nao existe"; return; }
-  sed -i "/^${u}|/d" "$ACCOUNTS"
+  has_account "$u" || { echo "  nao existe"; return; }
+  del_account "$u"
   printf "  Apagar tambem logs/config da conta? (y/n): "; read -r a
   [ "$a" = "y" ] && rm -rf "$WT_HOME/accounts/$u"
   echo "  removida"
@@ -48,7 +52,7 @@ remove_account() {
 config_account() {
   local u
   printf "  Username: "; read -r u
-  grep -q "^${u}|" "$ACCOUNTS" || { echo "  nao existe"; return; }
+  has_account "$u" || { echo "  nao existe"; return; }
   mkdir -p "$WT_HOME/accounts/$u"
   local cfg="$WT_HOME/accounts/$u/config.cfg"
   [ -f "$cfg" ] || { [ -f "$BOT_DIR/config.cfg" ] && cp "$BOT_DIR/config.cfg" "$cfg"; }
@@ -67,12 +71,12 @@ while true; do
   echo "  3) Configurar conta"
   echo "  0) Sair"
   echo ""
-  printf "  Opcao: "; read -r -n 1 o; echo
+  printf "  Opcao: "; read -r -n 1 o || exit 0; echo
   case "$o" in
     1) add_account ;;
     2) remove_account ;;
     3) config_account ;;
     0) exit 0 ;;
   esac
-  [ "$o" != "0" ] && { printf "\n  Enter para continuar..."; read -r _; }
+  [ "$o" != "0" ] && { printf "\n  Enter para continuar..."; read -r _ || exit 0; }
 done
