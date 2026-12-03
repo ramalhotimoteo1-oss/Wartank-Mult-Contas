@@ -1,106 +1,72 @@
 #!/bin/bash
-# assault.sh — Missao Especial v5.1.0
+# assault.sh — Missao Especial v5.0.0
 #
-# ALTERACOES v5.1.0:
-#   + Cooldown de 20h APOS destruicao/fim do combate (persistente em $TMP)
-#   + Durante o cooldown: NAO tenta join de novo
-#   + Ainda processa combate/lobby/contagem se ja estiver a meio
-#   + Sem joinLink no jogo → marca cooldown (evita spam)
-#
-# Fixes v5.0.0 mantidos:
-#   + HP via rate-block, repair 20%, miss counter, paths /company/
-
-ASSAULT_COOLDOWN_SEC="${ASSAULT_COOLDOWN_SEC:-72000}"  # 20 horas
-ASSAULT_TS_FILE="${TMP}/last_assault_ts"
-
-# Grava timestamp do fim (destruicao / sem missao)
-_assault_mark_done() {
-  mkdir -p "$TMP" 2>/dev/null
-  date +%s > "$ASSAULT_TS_FILE"
-  echo "[assault] cooldown 20h iniciado ($(date '+%H:%M' 2>/dev/null || echo now))"
-}
-
-# Segundos em falta no cooldown (0 = pode tentar join)
-_assault_cooldown_left() {
-  [ -f "$ASSAULT_TS_FILE" ] || { echo 0; return; }
-  local last now left
-  last=$(cat "$ASSAULT_TS_FILE" 2>/dev/null)
-  [ -z "$last" ] && { echo 0; return; }
-  now=$(date +%s)
-  left=$(( ASSAULT_COOLDOWN_SEC - (now - last) ))
-  [ "$left" -lt 0 ] && left=0
-  echo "$left"
-}
+# Fixes v5.0.0:
+#   + HP: usa rate-block para encontrar HP do jogador (nao do alvo)
+#   + Repair a 20% HP
+#   + Loop de combate mais robusto — nao sai se atk desaparece temporariamente
+#   + fetch com path /company/ correcto em todos os links
+#   + Debug de atk apos cada disparo
 
 assault_mode() {
   [ "$FUNC_assault" = "n" ] && return 0
-
-  local left
-  left=$(_assault_cooldown_left)
-
   echo "[assault] verificar"
 
   fetch_page "/company/assault"
   if ! _session_active; then return; fi
 
-  # Estado 1: combate activo — sempre processa (mesmo em cooldown)
+  # Debug: guarda pagina e mostra links
+  cp "$SRC" "$TMP/assault_page.html" 2>/dev/null
+  echo "[assault] pagina guardada em $TMP/assault_page.html"
+  echo "[assault] links encontrados:"
+  grep -o -E 'assault\?[^"]+' "$SRC" | head -10 | sed 's/^/  /'
+
+  # Estado 1: combate activo
   if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
     echo "[assault] estado: combate"
-    _assault_fight
-    return
+    _assault_fight; return
   fi
 
   # Estado 2: contagem regressiva
   if grep -q 'control-banner-refresh' "$SRC" 2>/dev/null; then
     echo "[assault] estado: contagem"
-    _assault_wait_countdown
-    return
+    _assault_wait_countdown; return
   fi
 
   # Estado 3: lobby
   if grep -q 'overview-startBattleLink\|overview-refreshLink\|overview-unapplyLink' \
      "$SRC" 2>/dev/null; then
     echo "[assault] estado: lobby"
-    _assault_lobby
-    return
+    _assault_lobby; return
   fi
 
-  # Em cooldown local: nao tenta entrar de novo
-  if [ "$left" -gt 0 ] 2>/dev/null; then
-    local hrs=$(( left / 3600 ))
-    local mins=$(( (left % 3600) / 60 ))
-    echo "[assault] cooldown — falta ~${hrs}h${mins}m"
-    return
+  # Estado 4: lista de missoes
+  if grep -q 'allAssaults-assaults' "$SRC" 2>/dev/null; then
+    _assault_join; return
   fi
 
-  # Estado 4: lista de missoes — so fora do cooldown
-  if grep -q 'allAssaults-assaults\|joinLink' "$SRC" 2>/dev/null; then
-    _assault_join
-    return
-  fi
-
-  # Sem missao / sem join → jogo em CD; grava para nao spammar
   echo "[assault] sem missao disponivel"
-  _assault_mark_done
 }
 
-# ── Join: entra no Abrigo (Blindage.png) ──────────────────────
+# ── Join: entra no Abrigo (por imagem Blindage.png) ──────────
 _assault_join() {
   local join_link
 
+  # Blindage.png = imagem do Abrigo Subterraneo (ASCII, sem problemas de encoding)
   join_link=$(grep -B1 'Blindage' "$SRC" 2>/dev/null \
     | grep -o -E \
       'assault\?[0-9]+-[0-9]+\.ILinkListener-allAssaults-assaults-[0-9]+-joinLink' \
     | head -n1)
 
+  # Fallback: ultimo joinLink da lista (Abrigo e sempre o ultimo)
   [ -z "$join_link" ] && \
     join_link=$(grep -o -E \
       'assault\?[0-9]+-[0-9]+\.ILinkListener-allAssaults-assaults-[0-9]+-joinLink' \
       "$SRC" | tail -n1)
 
   if [ -z "$join_link" ]; then
-    echo "[assault] sem joinLink — cooldown no jogo"
-    _assault_mark_done
+    echo "[assault] sem joinLink — cooldown 20h"
+    echo "[assault] links: $(grep -o -E 'assault\?[^"]+' "$SRC" | head -5 | tr '\n' ' ')"
     return
   fi
 
@@ -108,6 +74,12 @@ _assault_join() {
   fetch_page "/company/$join_link"
   sleep_rand 1000 1500
 
+  # Debug apos join
+  cp "$SRC" "$TMP/assault_after_join.html" 2>/dev/null
+  echo "[assault] links apos join:"
+  grep -o -E 'assault\?[^"]+' "$SRC" | head -10 | sed 's/^/  /'
+
+  # Re-detecta estado (5 tentativas)
   local tries=0
   while [ "$tries" -lt 5 ]; do
     if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
@@ -119,13 +91,14 @@ _assault_join() {
       echo "[assault] estado: lobby"; _assault_lobby; return
     fi
     tries=$(( tries + 1 ))
-    echo "[assault] aguarda ($tries/5)"
+    echo "[assault] aguarda ($tries/5): $(grep -o -E 'assault\?[^"]+' "$SRC" | head -2 | tr '\n' ' ')"
     sleep 3s
     fetch_page "/company/assault"
   done
   echo "[assault] estado desconhecido apos join"
 }
 
+# ── Lobby: aguarda membros e inicia ──────────────────────────
 _assault_lobby() {
   local min_members="${ASSAULT_MIN_MEMBERS:-1}"
   local timeout=$(( $(date +%s) + 180 ))
@@ -167,7 +140,7 @@ _assault_lobby() {
     sleep 15s
   done
 
-  echo "[assault] timeout lobby — a rejeitar"
+  echo "[assault] timeout — a rejeitar"
   local unapply
   unapply=$(grep -o -E \
     'assault\?[0-9]+-[0-9]+\.ILinkListener-overview-unapplyLink' \
@@ -175,14 +148,13 @@ _assault_lobby() {
   [ -n "$unapply" ] && fetch_page "/company/$unapply"
 }
 
+# ── Contagem regressiva ───────────────────────────────────────
 _assault_wait_countdown() {
   local timeout=$(( $(date +%s) + 60 ))
   echo "[assault] contagem regressiva..."
   while [ "$(date +%s)" -lt "$timeout" ]; do
     if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
-      echo "[assault] combate iniciado"
-      _assault_fight
-      return
+      echo "[assault] combate iniciado"; _assault_fight; return
     fi
     local countdown
     countdown=$(grep -o -E 'ficam [0-9]+ segundo' "$SRC" \
@@ -198,12 +170,18 @@ _assault_wait_countdown() {
   echo "[assault] timeout na contagem"
 }
 
+# ── HP do jogador no assault ──────────────────────────────────
+# O alvo (Abrigo) tem HP como percentagem (ex: 59%)
+# O jogador tem HP como numero absoluto (ex: 2876)
+# Identificado pela classe rate-block no td adjacente
 _assault_get_hp() {
   local hp
+  # Apanha o value-block que segue um td com rate-block (painel do jogador)
   hp=$(grep -A5 'rate-block' "$SRC" 2>/dev/null \
     | grep -o -E '<span><span>[0-9]+' \
     | grep -o -E '[0-9]+' | tail -n1)
 
+  # Fallback: qualquer numero > 100 num value-block (HP real, nao percentagem)
   [ -z "$hp" ] && \
     hp=$(grep -o -E '<span><span>[0-9]+</span>' "$SRC" \
       | grep -o -E '[0-9]+' \
@@ -212,6 +190,7 @@ _assault_get_hp() {
   echo "$hp"
 }
 
+# ── Loop de combate ───────────────────────────────────────────
 _assault_fight() {
   local shots=0
   local timeout=$(( $(date +%s) + 600 ))
@@ -219,7 +198,7 @@ _assault_fight() {
   local last_repair=0
   local repair_retry=5
   local repair_threshold=20
-  local miss=0
+  local miss=0  # contador de vezes sem link de ataque
 
   hp_max=$(_assault_get_hp)
   echo "[assault] combate | HP max: ${hp_max:-?}"
@@ -235,6 +214,7 @@ _assault_fight() {
       'assault\?[0-9]+-[0-9]+\.ILinkListener-control-buttons-repairLink' \
       "$SRC" | head -n1)
 
+    # Sem atk — verifica se e fim real ou delay do servidor
     if [ -z "$atk" ]; then
       miss=$(( miss + 1 ))
       if [ "$miss" -ge 3 ]; then
@@ -246,8 +226,9 @@ _assault_fight() {
       fetch_page "/company/assault"
       continue
     fi
-    miss=0
+    miss=0  # reset se encontrou atk
 
+    # HP do jogador
     local hp_now
     hp_now=$(_assault_get_hp)
     [ -z "$hp_max" ] && [ -n "$hp_now" ] && hp_max="$hp_now"
@@ -263,6 +244,7 @@ _assault_fight() {
       echo "[assault] AVISO: HP nao detectado"
     fi
 
+    # REPAIR: HP <= 20%, tenta de 5 em 5s
     if [ -n "$hp_pct" ] && \
        [ "$hp_pct" -le "$repair_threshold" ] && \
        [ "$since_repair" -ge "$repair_retry" ] 2>/dev/null; then
@@ -275,14 +257,14 @@ _assault_fight() {
       fi
     fi
 
+    # DISPARO: 6s fixos
     sleep 6s
     fetch_page_fast "/company/$atk"
     shots=$(( shots + 1 ))
     echo "[assault] #${shots} | HP: ${hp_now:-?} (${hp_pct:-?}%)"
+
   done
 
   echo "[assault] fim: $shots disparos"
-  # Destruicao / fim → 20h ate a proxima tentativa de join
-  _assault_mark_done
   go_hangar
 }
