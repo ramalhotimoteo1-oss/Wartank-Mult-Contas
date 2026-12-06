@@ -1,28 +1,26 @@
 #!/bin/bash
-# pvp.sh — PvP v4.0.0
+# pvp.sh — PvP v5.0.0 (horarios FIXOS, iguais para todas as contas)
 #
-# QUOTA DIARIA: 30 batalhas = 10 manha + 10 tarde + 10 noite (hora do JOGO).
-#   manha : da 1a batalha do dia (primeiro evento) ate 12:00
+# SESSAO FIXA 1 min APOS O FIM de cada evento (disputa, guerra, pve):
+#   inicio da sessao = inicio do evento + PVP_EVENT_LEN + PVP_AFTER minutos
+#   Todas as contas usam o mesmo relogio (hora do jogo) => aplicam juntas.
+#   O run.sh acorda cada conta exactamente no horario (ver pvp_secs_to_slot).
+#
+# QUOTA: PVP_QUOTA batalhas por periodo (manha / tarde / noite = 10 / 10 / 10)
+#   manha : da 1a batalha do dia ate 12:00
 #   tarde : 12:00 ate 18:00
 #   noite : 18:00 ate 00:00
-# As batalhas sao espalhadas pelo periodo, em sessoes de PVP_SESSION batalhas
-# com intervalos variaveis (aleatorios), entre os eventos.
 #
 # REGRAS:
-#   - nunca antes da primeira batalha/evento do dia
-#   - nunca depois das 00:00 (hora do jogo)
+#   - nunca antes da primeira batalha do dia, nunca depois das 00:00 (jogo)
 #   - nao inicia batalha a menos de PVP_STOP_BEFORE min do inicio de QUALQUER
 #     evento e sai da batalha em curso nesse limite
-#   - guerra/disputa/pve tem prioridade (o run.sh trata-os antes do PvP)
-#   - quota nao usada num periodo nao passa para o seguinte
+#   - conta atrasada ate PVP_GRACE min ainda entra na sessao
 #
-# Configuravel no config.cfg da conta (formato shell, com aspas):
-#   PVP_TZ="Europe/Lisbon"          # fuso do JOGO (confirme)
-#   PVP_EVENTS="06:57 08:57 ..."    # horas de inicio dos eventos (hora do jogo)
-#   PVP_QUOTA=10                    # batalhas por periodo
-#   PVP_SESSION=2                   # batalhas por sessao
-#   PVP_STOP_BEFORE=5               # minutos antes de qualquer evento
-#   PVP_MORNING_END=12  PVP_AFTERNOON_END=18
+# Configuravel no config.cfg (formato shell, com aspas):
+#   PVP_TZ="Europe/Lisbon"   PVP_EVENTS="06:57 08:57 ..."
+#   PVP_EVENT_LEN=10  PVP_AFTER=1  PVP_SESSION=3  PVP_QUOTA=10
+#   PVP_STOP_BEFORE=5 PVP_GRACE=4  PVP_MORNING_END=12 PVP_AFTERNOON_END=18
 #
 # Disparo: 6s fixos | Repair: HP <= 30% | Manobra: quando recebe dano
 # FILA: aplica -> espera 50s -> se nao iniciar, sai, 1 min, tenta (max 3x)
@@ -30,13 +28,16 @@
 PVP_TZ="${PVP_TZ:-Europe/Lisbon}"
 # PvE 06:57..21:57 | Disputa 11:20 15:20 21:20 | Guerra 18:20 (ou 19:20)
 PVP_EVENTS="${PVP_EVENTS:-06:57 08:57 10:57 11:20 12:57 14:57 15:20 16:57 18:20 18:57 19:20 21:20 21:57}"
+PVP_EVENT_LEN="${PVP_EVENT_LEN:-10}"     # duracao assumida de cada evento (min)
+PVP_AFTER="${PVP_AFTER:-1}"              # min apos o fim do evento
 PVP_QUOTA="${PVP_QUOTA:-10}"
-PVP_SESSION="${PVP_SESSION:-2}"
+PVP_SESSION="${PVP_SESSION:-3}"          # max de batalhas por sessao
 PVP_STOP_BEFORE="${PVP_STOP_BEFORE:-5}"
+PVP_GRACE="${PVP_GRACE:-4}"
 PVP_MORNING_END="${PVP_MORNING_END:-12}"
 PVP_AFTERNOON_END="${PVP_AFTERNOON_END:-18}"
 
-PVP_DAY=""; PVP_PER=""; PVP_DONE=0; PVP_NEXT=0
+PVP_DAY=""; PVP_PER=""; PVP_DONE=0; PVP_LAST=0
 _PVP_LOADED=0
 _PVP_TZ_OK=""
 
@@ -57,7 +58,6 @@ _pvp_date() {
   if [ "$_PVP_TZ_OK" = "1" ]; then TZ="$PVP_TZ" date "$@"; else date "$@"; fi
 }
 
-# epoch -> minutos do dia (hora do jogo)
 _pvp_minute() {
   local hm
   hm=$(_pvp_date -d "@$1" +%H:%M)
@@ -73,10 +73,10 @@ _pvp_first_event_min() {
   echo "$best"
 }
 
-# Periodo actual: m | t | n | vazio (fora do horario permitido)
+# Periodo de um instante: m | t | n | vazio (antes da 1a batalha)
 _pvp_period() {
-  local now="$1" mnow first
-  mnow=$(_pvp_minute "$now")
+  local mnow first
+  mnow=$(_pvp_minute "$1")
   first=$(_pvp_first_event_min)
   if   [ "$mnow" -lt "$first" ]; then echo ""
   elif [ "$mnow" -lt $(( PVP_MORNING_END * 60 )) ]; then echo "m"
@@ -85,15 +85,13 @@ _pvp_period() {
   fi
 }
 
-# Epoch em que o periodo termina
-_pvp_period_end() {
-  local now="$1" per="$2" day
-  day=$(_pvp_date -d "@$now" +%F)
-  case "$per" in
-    m) _pvp_date -d "$day ${PVP_MORNING_END}:00" +%s ;;
-    t) _pvp_date -d "$day ${PVP_AFTERNOON_END}:00" +%s ;;
-    *) _pvp_date -d "$day +1 day" +%s ;;
-  esac
+# Slots fixos do dia (epochs ordenados): fim de cada evento + PVP_AFTER
+_pvp_slots() {
+  local day="$1" ev t
+  for ev in $PVP_EVENTS; do
+    t=$(_pvp_date -d "$day $ev" +%s 2>/dev/null) || continue
+    echo $(( t + (PVP_EVENT_LEN + PVP_AFTER) * 60 ))
+  done | sort -n
 }
 
 # Epoch limite: min(proximo evento - PVP_STOP_BEFORE, 00:00 do jogo)
@@ -113,6 +111,33 @@ _pvp_cutoff() {
   echo "$midnight"
 }
 
+# Segundos ate ao proximo slot (vazio se nao ha mais hoje) — usado pelo run.sh
+pvp_secs_to_slot() {
+  [ "$FUNC_pvp" = "y" ] || return 0
+  local now day s
+  now=$(_pvp_now)
+  day=$(_pvp_date -d "@$now" +%F)
+  for s in $(_pvp_slots "$day"); do
+    if [ "$s" -gt "$now" ]; then echo $(( s - now )); return; fi
+  done
+}
+
+# Tabela do plano do dia
+pvp_print_plan() {
+  local now day s per cutoff room
+  now=$(_pvp_now)
+  day=$(_pvp_date -d "@$now" +%F)
+  echo "PvP — plano de $day (hora do jogo, $PVP_TZ)"
+  echo "evento dura ${PVP_EVENT_LEN} min; sessao ${PVP_AFTER} min depois; max ${PVP_SESSION} batalhas/sessao; quota ${PVP_QUOTA}/periodo"
+  for s in $(_pvp_slots "$day"); do
+    per=$(_pvp_period "$s")
+    cutoff=$(_pvp_cutoff "$s")
+    room=$(( (cutoff - s) / 60 ))
+    printf '  %s  periodo=%s  limite=%s  (%s min disponiveis)\n' \
+      "$(_pvp_date -d "@$s" +%H:%M)" "${per:-?}" "$(_pvp_date -d "@$cutoff" +%H:%M)" "$room"
+  done
+}
+
 # ── Estado persistente (sobrevive a reinicio do worker) ─────
 _pvp_state_file() { echo "${TMP:-.}/pvp_state"; }
 
@@ -125,55 +150,51 @@ _pvp_load_state() {
   v=$(grep '^DAY=' "$f" | head -n1); PVP_DAY="${v#DAY=}"
   v=$(grep '^PER=' "$f" | head -n1); PVP_PER="${v#PER=}"
   v=$(grep '^DONE=' "$f" | head -n1); PVP_DONE="${v#DONE=}"
-  v=$(grep '^NEXT=' "$f" | head -n1); PVP_NEXT="${v#NEXT=}"
+  v=$(grep '^LAST=' "$f" | head -n1); PVP_LAST="${v#LAST=}"
   [[ "$PVP_DONE" =~ ^[0-9]+$ ]] || PVP_DONE=0
-  [[ "$PVP_NEXT" =~ ^[0-9]+$ ]] || PVP_NEXT=0
+  [[ "$PVP_LAST" =~ ^[0-9]+$ ]] || PVP_LAST=0
 }
 
 _pvp_save_state() {
-  printf 'DAY=%s\nPER=%s\nDONE=%s\nNEXT=%s\n' \
-    "$PVP_DAY" "$PVP_PER" "$PVP_DONE" "$PVP_NEXT" > "$(_pvp_state_file)"
-}
-
-# Proxima sessao: 50%-90% do intervalo medio que sobra no periodo (variavel)
-_pvp_schedule_next() {
-  local now="$1" per="$2" pend left sessions avail gap
-  pend=$(_pvp_period_end "$now" "$per")
-  left=$(( PVP_QUOTA - PVP_DONE ))
-  [ "$left" -le 0 ] && { PVP_NEXT="$pend"; return; }
-  sessions=$(( (left + PVP_SESSION - 1) / PVP_SESSION ))
-  avail=$(( pend - now - 600 ))
-  [ "$avail" -lt 120 ] && avail=120
-  gap=$(( avail / sessions * (50 + RANDOM % 41) / 100 ))
-  [ "$gap" -lt 120 ] && gap=120
-  PVP_NEXT=$(( now + gap ))
+  printf 'DAY=%s\nPER=%s\nDONE=%s\nLAST=%s\n' \
+    "$PVP_DAY" "$PVP_PER" "$PVP_DONE" "$PVP_LAST" > "$(_pvp_state_file)"
 }
 
 pvp_mode() {
   [ "$FUNC_pvp" = "n" ] && return 0
   _pvp_load_state
 
-  local now per day cutoff
+  local now day slot="" s per cutoff
   now=$(_pvp_now)
-  per=$(_pvp_period "$now")
-  [ -z "$per" ] && return 0
   day=$(_pvp_date -d "@$now" +%F)
 
-  # Novo dia ou novo periodo: zera contagem e sorteia a 1a sessao
+  # Slot em curso: ja passou, dentro da tolerancia
+  for s in $(_pvp_slots "$day"); do
+    if [ "$s" -le "$now" ] && [ $(( now - s )) -lt $(( PVP_GRACE * 60 )) ]; then
+      slot="$s"
+    fi
+  done
+  [ -z "$slot" ] && return 0
+  [ "$slot" -le "$PVP_LAST" ] && return 0
+
+  per=$(_pvp_period "$slot")
+  [ -z "$per" ] && return 0
+
+  # Novo dia ou periodo: zera a contagem
   if [ "$day" != "$PVP_DAY" ] || [ "$per" != "$PVP_PER" ]; then
     PVP_DAY="$day"; PVP_PER="$per"; PVP_DONE=0
-    PVP_NEXT=$(( now + RANDOM % 600 ))
-    _pvp_save_state
     echo "[pvp] periodo $per ($day) — quota $PVP_QUOTA"
   fi
 
-  [ "$PVP_DONE" -ge "$PVP_QUOTA" ] && return 0
-  [ "$now" -lt "$PVP_NEXT" ] && return 0
+  PVP_LAST="$slot"
+  _pvp_save_state
 
-  cutoff=$(_pvp_cutoff "$now")
-  [ "$now" -ge "$cutoff" ] && return 0
+  if [ "$PVP_DONE" -ge "$PVP_QUOTA" ]; then
+    echo "[pvp] quota do periodo ($per) completa"
+    return 0
+  fi
 
-  echo "[pvp] sessao ($per) | feitas $PVP_DONE/$PVP_QUOTA"
+  echo "[pvp] sessao $(_pvp_date -d "@$slot" +%H:%M) ($per) | feitas $PVP_DONE/$PVP_QUOTA"
 
   local fought=0
   while [ "$fought" -lt "$PVP_SESSION" ] && [ "$PVP_DONE" -lt "$PVP_QUOTA" ]; do
@@ -216,14 +237,8 @@ pvp_mode() {
     sleep 3s
   done
 
-  now=$(_pvp_now)
-  if [ "$fought" -eq 0 ]; then
-    PVP_NEXT=$(( now + 300 ))     # nada feito: tenta de novo em 5 min
-  else
-    _pvp_schedule_next "$now" "$per"
-  fi
-  _pvp_save_state
-  echo "[pvp] proxima sessao ~$(_pvp_date -d "@$PVP_NEXT" +%H:%M) (hora do jogo)"
+  s=$(pvp_secs_to_slot)
+  echo "[pvp] sessao concluida ($fought batalha(s))${s:+ | proximo slot em $(( s / 60 )) min}"
 }
 
 _pvp_join() {
