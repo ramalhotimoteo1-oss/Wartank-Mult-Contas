@@ -12,6 +12,11 @@ touch "$ACCOUNTS"; chmod 600 "$ACCOUNTS"
 has_account() { U="$1" awk -F'|' '$1==ENVIRON["U"]{f=1} END{exit !f}' "$ACCOUNTS"; }
 del_account() { U="$1" awk -F'|' '$1!=ENVIRON["U"]' "$ACCOUNTS" > "$ACCOUNTS.new" && mv "$ACCOUNTS.new" "$ACCOUNTS"; chmod 600 "$ACCOUNTS"; }
 
+# PID so conta se for mesmo um worker (evita PID reaproveitado pelo sistema)
+_is_worker() {
+  [ -n "$1" ] && [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'worker\.sh'
+}
+
 list_accounts() {
   if [ ! -s "$ACCOUNTS" ]; then echo "  (nenhuma conta)"; return; fi
   local i=0 u st pid
@@ -20,7 +25,7 @@ list_accounts() {
     i=$((i+1))
     st="parada"
     pid=$(cat "$WT_HOME/status/$u.pid" 2>/dev/null)
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && st="a correr (PID $pid)"
+    _is_worker "$pid" && st="a correr (PID $pid)"
     printf "  %d) %-20s %s\n" "$i" "$u" "$st"
   done < "$ACCOUNTS"
 }
@@ -43,6 +48,7 @@ remove_account() {
   printf "  Username a remover: "; read -r u
   [ -z "$u" ] && return
   has_account "$u" || { echo "  nao existe"; return; }
+  "$BOT_DIR/stop.sh" "$u" >/dev/null 2>&1   # para o worker antes de apagar
   del_account "$u"
   printf "  Apagar tambem logs/config da conta? (y/n): "; read -r a
   [ "$a" = "y" ] && rm -rf "$WT_HOME/accounts/$u"
