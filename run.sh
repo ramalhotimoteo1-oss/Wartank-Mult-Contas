@@ -14,7 +14,16 @@ LAST_BATTLE_SLOT=""
 BATTLE_WINDOW="${BATTLE_WINDOW:-3}"
 
 func_sleep() {
-  local m
+  local m ps=""
+  # PvP: acorda exactamente no horario fixo (todas as contas aplicam juntas)
+  if [ "$FUNC_pvp" = "y" ]; then
+    ps=$(pvp_secs_to_slot 2>/dev/null)
+    if [ -n "$ps" ] && [ "$ps" -gt 0 ] && [ "$ps" -le 75 ]; then
+      _idle_wait "$ps"
+      return
+    fi
+  fi
+
   printf -v m '%(%M)T' -1
   m=$((10#$m))
 
