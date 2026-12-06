@@ -21,16 +21,24 @@ PID_FILE="$STATUS_DIR/${USERNAME}.pid"
 STATUS_FILE="$STATUS_DIR/${USERNAME}.status"
 LOG="$ACC_DIR/bot.log"
 
+_is_worker() {
+  [ -n "$1" ] && [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'worker\.sh'
+}
+
 # Evita duas instancias da mesma conta
-if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+if [ -f "$PID_FILE" ] && _is_worker "$(cat "$PID_FILE")"; then
   echo "conta '$USERNAME' ja esta a correr (PID $(cat "$PID_FILE"))"
   exit 1
 fi
 echo $$ > "$PID_FILE"
 
 # Credenciais da conta (mesmo formato do core.sh: base64 de login=..&password=..)
-printf '%s' "$creds" > "$ACC_DIR/tmp/cript_file"
-chmod 600 "$ACC_DIR/tmp/cript_file"
+_prepare() {
+  mkdir -p "$ACC_DIR/tmp" "$STATUS_DIR"
+  printf '%s' "$creds" > "$ACC_DIR/tmp/cript_file"
+  chmod 600 "$ACC_DIR/tmp/cript_file"
+}
+_prepare
 
 # Config por conta (copia a global como base, se existir)
 if [ ! -f "$ACC_DIR/config.cfg" ] && [ -f "$BOT_DIR/config.cfg" ]; then
@@ -53,6 +61,7 @@ trap _stop TERM INT HUP
 
 fails=0
 while true; do
+  _prepare   # recria pasta/credenciais se foram apagadas
   echo "running" > "$STATUS_FILE"
   start=$(date +%s)
   bash "$BOT_DIR/wartank.sh" >> "$LOG" 2>&1 &
