@@ -13,6 +13,11 @@ STAGGER="${WT_STAGGER:-20}"   # segundos entre o arranque de cada conta
 chmod +x "$BOT_DIR"/*.sh 2>/dev/null
 command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null
 
+# PID so conta se for mesmo um worker (evita PID reaproveitado pelo sistema)
+_is_worker() {
+  [ -n "$1" ] && [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'worker\.sh'
+}
+
 status() {
   [ -s "$ACCOUNTS" ] || { echo "  sem contas"; return; }
   local u pid st
@@ -20,7 +25,7 @@ status() {
     [ -z "$u" ] && continue
     pid=$(cat "$WT_HOME/status/$u.pid" 2>/dev/null)
     st=$(cat "$WT_HOME/status/$u.status" 2>/dev/null)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if _is_worker "$pid"; then
       printf "  %-20s %-8s PID %-7s %s\n" "$u" "${st:-running}" "$pid" \
         "$(tail -n1 "$WT_HOME/accounts/$u/bot.log" 2>/dev/null | cut -c1-60)"
     else
@@ -32,7 +37,7 @@ status() {
 start_one() {
   local u="$1" p
   p=$(cat "$WT_HOME/status/$u.pid" 2>/dev/null)
-  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo "  ja a correr: $u"; return; fi
+  if _is_worker "$p"; then echo "  ja a correr: $u"; return; fi
   mkdir -p "$WT_HOME/accounts/$u"
   nohup bash "$BOT_DIR/worker.sh" "$u" >> "$WT_HOME/accounts/$u/worker.out" 2>&1 &
   echo "  iniciada: $u (PID $!)"
@@ -68,7 +73,7 @@ n=0
 while IFS='|' read -r u _; do
   [ -z "$u" ] && continue
   pid=$(cat "$WT_HOME/status/$u.pid" 2>/dev/null)
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if _is_worker "$pid"; then
     echo "  ja a correr: $u"; continue
   fi
   [ "$n" -gt 0 ] && sleep "$STAGGER"
