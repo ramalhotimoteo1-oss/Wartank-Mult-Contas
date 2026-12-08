@@ -42,6 +42,8 @@ company_func() {
     go_hangar; return
   fi
 
+  cp "$TMP/SRC" "$TMP/company_page.html" 2>/dev/null
+
   # Info da divisão
   local clan_name clan_level members_online
   clan_name=$(grep -o -E 'class="green2"[^>]*>[^<]+' "$TMP/SRC" | sed 's/.*">//' | head -n1)
