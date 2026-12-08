@@ -46,6 +46,8 @@ if [ ! -f "$ACC_DIR/config.cfg" ] && [ -f "$BOT_DIR/config.cfg" ]; then
 fi
 
 export WT_WORKER=1
+export WT_HOME
+export WT_ACCOUNT="$USERNAME"
 export WT_TMP="$ACC_DIR/tmp"
 export WT_CONFIG="$ACC_DIR/config.cfg"
 export LOG_FILE="$LOG"
