@@ -24,6 +24,9 @@ PVE_RELOAD=6
 PVE_TIMEOUT=600
 FUEL_MIN=0
 ASSAULT_MIN_MEMBERS=1
+BATTLE_BURN_ALL=n
+FUEL_RULE=n
+FUEL_RULE_STEP=300
 EOF
   echo "[config] criado: $CONFIG_FILE"
 }
@@ -63,6 +66,8 @@ config_menu() {
     echo "8) Base:         $FUNC_buildings"
     echo "9) BATTLE_LA:    ${BATTLE_LA}s"
     echo "0) BATTLE_SHOTS: $BATTLE_SHOTS"
+    echo "a) Gastar tudo:  ${BATTLE_BURN_ALL:-n}"
+    echo "b) Regra comb.:  ${FUEL_RULE:-n} (+${FUEL_RULE_STEP:-300})"
     echo "ENTER) Sair"
     read -r -n 1 opt
     case "$opt" in
@@ -76,6 +81,8 @@ config_menu() {
       8) echo; echo "base (y/n):"; read -r v; set_config "FUNC_buildings" "$v" ;;
       9) echo; echo "LA segundos:"; read -r v; set_config "BATTLE_LA" "$v" ;;
       0) echo; echo "disparos (9=3 inimigos):"; read -r v; set_config "BATTLE_SHOTS" "$v" ;;
+      a) echo; echo "gastar todo o combustivel (y/n):"; read -r v; set_config "BATTLE_BURN_ALL" "$v" ;;
+      b) echo; echo "regra do gasto comum (y/n):"; read -r v; set_config "FUEL_RULE" "$v" ;;
       "") break ;;
     esac
     load_config
