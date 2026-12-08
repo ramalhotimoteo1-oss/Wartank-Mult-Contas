@@ -14,14 +14,19 @@ LAST_BATTLE_SLOT=""
 BATTLE_WINDOW="${BATTLE_WINDOW:-3}"
 
 func_sleep() {
-  local m ps=""
-  # PvP: acorda exactamente no horario fixo (todas as contas aplicam juntas)
-  if [ "$FUNC_pvp" = "y" ]; then
-    ps=$(pvp_secs_to_slot 2>/dev/null)
-    if [ -n "$ps" ] && [ "$ps" -gt 0 ] && [ "$ps" -le 75 ]; then
-      _idle_wait "$ps"
-      return
+  local m ps="" as="" w="" v
+  # Horarios fixos (PvP e plano de grupo do assault): acorda exactamente
+  # no horario, para todas as contas actuarem juntas
+  [ "$FUNC_pvp" = "y" ] && ps=$(pvp_secs_to_slot 2>/dev/null)
+  as=$(assault_secs_to_slot 2>/dev/null)
+  for v in "$ps" "$as"; do
+    if [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && [ "$v" -le 75 ]; then
+      if [ -z "$w" ] || [ "$v" -lt "$w" ]; then w="$v"; fi
     fi
+  done
+  if [ -n "$w" ]; then
+    _idle_wait "$w"
+    return
   fi
 
   printf -v m '%(%M)T' -1
@@ -116,6 +121,10 @@ _can_battle() {
     return 1
   fi
 
+  # Regra do gasto comum (FUEL_RULE): aguarda o combustivel subir
+  _fuel_rule_ok || return 1
+  BATTLE_FUEL_BEFORE="$fuel"
+
   echo "[battle] ok — slot $slot | combustivel $fuel"
   return 0
 }
@@ -163,6 +172,7 @@ _maintenance() {
   # 1. Batalha normal — so nos horarios fixos
   if _can_battle; then
     adiante_a_combate
+    _fuel_rule_arm
     LAST_BATTLE_SLOT=$(_battle_current_slot)
   fi
 
@@ -204,6 +214,7 @@ wartank_play() {
 
   # CW / DM / PvE — prioridade maxima se ja activos
   _check_battles
+  assault_group_tick   # plano de grupo (assault) no horario fixo
   start
 
   # PvP — horarios internos (05:23 / 11:23 / 21:23)
