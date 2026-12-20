@@ -53,6 +53,19 @@ company_func() {
   echo_t "  [divisao] ${clan_name:-?} | Nível: ${clan_level:-?}" "$GRAY_BLACK" "$COLOR_RESET"
   echo_t "  👥 ${members_online:-?}" "$GRAY_BLACK" "$COLOR_RESET"
 
+  # Actualiza DIVISAO no .info do painel
+  if [ -n "$clan_name" ]; then
+    local _inf="$WT_HOME/status/${WT_ACCOUNT:-$ACC}.info"
+    if [ -f "$_inf" ]; then
+      grep -v '^DIVISAO=' "$_inf" > "$_inf.tmp" 2>/dev/null
+      echo "DIVISAO=$clan_name" >> "$_inf.tmp"
+      mv "$_inf.tmp" "$_inf"
+    else
+      mkdir -p "$WT_HOME/status"
+      echo "DIVISAO=$clan_name" > "$_inf"
+    fi
+  fi
+
   # Missões da divisão
   _company_missions
 
