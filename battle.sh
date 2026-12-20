@@ -187,6 +187,9 @@ adiante_a_combate() {
     sleep_rand 200 400
     total_shots=$(( total_shots + 1 ))
 
+    # Moeda pode aparecer logo apos vitoria + EXP — recolher antes do proximo disparo
+    moedas_collect_if_present 2>/dev/null || true
+
     if [ "$burn" = "1" ]; then
       pf=$(_battle_fuel_from_page)
       if [[ "$pf" =~ ^[0-9]+$ ]]; then
@@ -219,5 +222,9 @@ adiante_a_combate() {
     echo "[battle] burn: limite do proximo evento/horario fixo"
   fi
   echo "[battle] fim: $total_shots disparos"
+
+  # Moedas: botao pode aparecer apos EXP do combate
+  moedas_collect 2>/dev/null || true
+
   go_hangar
 }
