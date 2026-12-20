@@ -1,226 +1,199 @@
-# Wartank-Mult-Contas
+Wartank-Mult-Contas
+Bot automático multi-contas para wartank-pt.net, em Bash + curl.
+Corre em Linux, WSL (Windows) e Termux (Android).
 
-Bot automático multi-contas para **wartank-pt.net**, em Bash/curl. Corre em Linux e WSL (Windows). Também funciona no Termux (Android).
+Automatiza batalhas, missões, PvP, PvE, guerra, disputa, escolta, base, divisão, Assault (abrigo), batalha de divisões, Squad Battle, doações ao HQ e recolha de moedas.
 
-Automatiza batalhas, missões, PvP, PvE, guerra de clã, disputa, escolta, base, divisão e Assault. Cada conta corre em processo próprio, com cookies, configuração e log isolados.
+Requisitos
+bash, curl, grep, sed, awk, base64
+Ligação à Internet estável
+Contas no servidor wartank-pt.net
+# Debian/Ubuntu/WSL
+sudo apt update && sudo apt install -y curl
 
----
-
-## Índice
-
-1. [Requisitos](#1--requisitos)
-2. [Instalar](#2--instalar)
-3. [Adicionar contas](#3--adicionar-contas)
-4. [Iniciar, estado e parar](#4--iniciar-estado-e-parar)
-5. [Configuração](#5--configuração)
-6. [Logs](#6--logs)
-7. [Estrutura de dados](#7--estrutura-de-dados)
-8. [Modo conta única](#8--modo-conta-única)
-9. [Actualizar](#9--actualizar)
-10. [Resolver problemas](#10--resolver-problemas)
-11. [Doações](#11--doações)
-
----
-
-## 1 — Requisitos
-
-Linux ou WSL com: `bash`, `curl`, `grep`, `sed`, `awk`, `base64`, `git`.
-
-No WSL (Ubuntu/Debian):
-
-```bash
-sudo apt update && sudo apt install -y curl git
-```
-
-O bot não usa interface gráfica: tudo corre no terminal do WSL.
-
----
-
-## 2 — Instalar
-
-```bash
-cd ~
+# Termux
+pkg install curl
+Instalação rápida
 git clone https://github.com/ramalhotimoteo1-oss/Wartank-Mult-Contas.git
 cd Wartank-Mult-Contas
 chmod +x *.sh
-```
-
-Instala dentro do sistema de ficheiros do WSL (`~`), não em `/mnt/c/...`. Em `/mnt/c` o `chmod` e a velocidade de disco são piores.
-
----
-
-## 3 — Adicionar contas
-
-```bash
+1. Adicionar contas
 ./setup.sh
-```
+# ou
+./painel.sh
+# opção 9 — Adicionar conta
+As credenciais ficam em ~/.wartank/accounts.conf (permissões 600).
+Cada conta tem pasta isolada: ~/.wartank/accounts/NOME/.
 
-Menu:
+2. Iniciar
+./play.sh              # todas as contas (em segundo plano)
+./play.sh "NomeConta"  # só uma conta
+./painel.sh            # painel de controlo (recomendado)
+3. Parar
+./stop.sh
+./stop.sh "NomeConta"
+./painel.sh            # opções 2 / 5
+Painel de controlo
+./painel.sh            # menu interactivo
+./painel.sh status     # quadro uma vez
+./painel.sh watch      # refresh automático
+./painel.sh start|stop|restart [CONTA]
+./painel.sh log CONTA
+./painel.sh follow CONTA
+Menu: start/stop/restart (todas ou uma), logs, add/remove conta, config, watch.
 
-| Opção | Acção                                  |
-|-------|----------------------------------------|
-| 1     | Adicionar ou actualizar uma conta      |
-| 2     | Remover uma conta                      |
-| 3     | Configurar uma conta (menu de opções)  |
-| 0     | Sair                                   |
+Quadro principal: Nome | Patente | Potência | Nível | Divisão
+Quadro detalhe: ./painel.sh detalhe — combustível, XP, uptime, última acção.
 
-A password não aparece enquanto escreves. As contas ficam em `~/.wartank/accounts.conf` (permissão 600), no formato `USUARIO|base64(login=...&password=...)`. Base64 não é encriptação: protege contra leitura casual, não contra quem tem acesso ao teu utilizador do sistema.
+Dados de patente/nível/poder vêm do hangar (~/.wartank/status/NOME.info), actualizados a cada ciclo.
 
-O username pode ter espaços (ex.: `Omega Prime`), mas não `|` nem `/`. Nos comandos, usa aspas: `./play.sh "Omega Prime"`.
+Opcional — ícones de patente em pixel art:
 
----
-
-## 4 — Iniciar, estado e parar
-
-| O que fazer                     | Comando                  |
-|---------------------------------|--------------------------|
-| Iniciar todas as contas         | `./play.sh`              |
-| Iniciar só uma                  | `./play.sh USUARIO`      |
-| Ver estado                      | `./play.sh --status`     |
-| Parar todas                     | `./stop.sh`              |
-| Parar só uma                    | `./stop.sh USUARIO`      |
-
-O `./play.sh` lança cada conta em segundo plano, com 20 segundos de intervalo entre elas (evita vários logins ao mesmo tempo). Para mudar o intervalo:
-
-```bash
-WT_STAGGER=40 ./play.sh
-```
-
-Se uma conta já estiver a correr, é ignorada. Se um worker falhar (por exemplo login recusado ou rede em baixo), reinicia sozinho com espera crescente: 30s, 60s, 90s, até 10 minutos. A espera volta a zero depois de 10 minutos de funcionamento estável.
-
-Estados em `--status`: `running`, `error` (à espera de reinício), `stopped`/parada.
-
----
-
-## 5 — Configuração
-
-Cada conta tem o seu `config.cfg` em `~/.wartank/accounts/USUARIO/config.cfg`. Na primeira execução é copiado do `config.cfg` da pasta do bot (se existir) ou criado com valores padrão.
-
-Editar por menu: `./setup.sh` → opção 3. Ou editar o ficheiro:
-
-```bash
-nano ~/.wartank/accounts/USUARIO/config.cfg
-```
-
-Reinicia a conta depois de editar (`./stop.sh USUARIO` e `./play.sh USUARIO`).
-
-Opções principais:
-
-```
-FUNC_battle=y          Batalha normal
-FUNC_missions=y        Recolha de missões
-FUNC_pvp=y             PvP (horários fixos 05:23, 11:23, 21:23)
-FUNC_pve=y             Batalhas históricas
-FUNC_cw=y              Guerra de clã
-FUNC_dm=y              Disputa (Deathmatch)
-FUNC_convoy=y          Escolta
-FUNC_buildings=y       Recolha da base
-FUNC_assault=y         Assault (Abrigo)
-FUNC_company=y         Missões da divisão
-
-BATTLE_LA=3            Segundos entre disparos (batalha normal)
-BATTLE_SHOTS=9         Disparos por sessão (9 = 3 inimigos)
-FUEL_MIN=0             Combustível mínimo
-ASSAULT_MIN_MEMBERS=1  Membros mínimos para iniciar o Assault
-```
-
----
-
-## 6 — Logs
-
-```bash
-tail -f ~/.wartank/accounts/USUARIO/bot.log
-```
-
-Últimas 50 linhas:
-
-```bash
-tail -50 ~/.wartank/accounts/USUARIO/bot.log
-```
-
-Procurar erros:
-
-```bash
-grep -i "erro" ~/.wartank/accounts/USUARIO/bot.log
-```
-
-O log é cortado automaticamente para as últimas 500 linhas a cada arranque do bot. Saída do próprio worker em `worker.out` na mesma pasta.
-
----
-
-## 7 — Estrutura de dados
-
-```
+# se existir icones.sh
+export WT_PAINEL_ICON=arte
+./painel.sh
+Estrutura de pastas
+~/Wartank-Mult-Contas/     # código do bot
 ~/.wartank/
-  accounts.conf              contas (chmod 600)
-  status/USUARIO.pid         PID do worker
-  status/USUARIO.status      running | error | stopped
-  accounts/USUARIO/
-    config.cfg               configuração da conta
-    bot.log                  log da conta
-    worker.out               saída do worker
-    tmp/                     cookies, credenciais, páginas temporárias
-```
+  accounts.conf            # lista de contas (user|base64)
+  status/
+    NOME.pid
+    NOME.status            # running | error | stopped
+    NOME.info              # level, power, patente, divisão…
+  accounts/NOME/
+    config.cfg             # config por conta
+    bot.log
+    worker.out
+    tmp/                   # cookies, estado, páginas HTML
+  shared/assault/          # coordenação multi-conta do Abrigo
+Módulos
+Ficheiro	Função
+wartank.sh	Motor principal — carrega módulos e ciclo
+run.sh	Scheduler: prioridades, manutenção, sleeps
+worker.sh / play.sh / stop.sh	Multi-conta
+painel.sh / setup.sh	Controlo e gestão de contas
+core.sh	HTTP, login helpers, fetch
+login.sh	Autenticação
+hangar.sh	Hangar + snapshot para o painel
+battle.sh	Batalha normal (Adiante a combater)
+moedas.sh	Recolha de moedas de coleção
+pvp.sh	PvP em horários fixos (após eventos)
+pve.sh	Batalhas históricas
+cw.sh	Guerra de clã
+dm.sh	Disputa (Deathmatch)
+db.sh	Batalha de divisões (/bitva)
+hazzle.sh	Squad / Team Battle (/hazzle)
+assault.sh	Missão especial — Abrigo
+company.sh	Divisão (missões do clã)
+tarefas.sh	Doar ouro no Estado-maior (/company/hq)
+convoy.sh	Escolta
+base.sh	Base / edifícios
+missions.sh	Missões e recompensas
+combat_common.sh	Loop de combate partilhado
+config.sh	Configuração e menu
+Configuração
+Por conta:
 
-Para usar outra pasta de dados: `WT_HOME=/caminho ./play.sh`.
+nano ~/.wartank/accounts/NOME/config.cfg
+# ou: ./painel.sh → c) Config
+Reinicia a conta depois de editar:
 
----
+./stop.sh "NOME" && ./play.sh "NOME"
+Interruptores principais (y / n)
+Variável	Default	Descrição
+FUNC_battle	y	Batalha normal
+FUNC_missions	y	Missões
+FUNC_pvp	y	PvP horários fixos
+FUNC_pve	y	PvE
+FUNC_cw	y	Guerra
+FUNC_dm	y	Disputa
+FUNC_convoy	y	Escolta
+FUNC_buildings	y	Base
+FUNC_assault	y	Abrigo
+FUNC_company	y	Divisão
+FUNC_db	y	Batalha de divisões
+FUNC_hazzle	y	Squad Battle
+FUNC_moedas	y	Moedas de coleção
+FUNC_tarefas	y	Tarefas / doar ouro HQ
+Batalha normal
+Variável	Default	Descrição
+BATTLE_LA	3	Segundos entre disparos
+BATTLE_SHOTS	9	Disparos por sessão (9 ≈ 3 inimigos)
+BATTLE_BURN_ALL	n	Gastar todo o combustível
+FUEL_MIN	0	Combustível mínimo
+FUEL_RULE	n	Regra de gasto comum
+PvP
+Horários derivados dos eventos (hora do jogo, fuso PVP_TZ, default Europe/Lisbon).
+Sessão ≈ 1 min após o fim de cada evento (disputa / guerra / PvE).
 
-## 8 — Modo conta única
+Variável	Default	Descrição
+PVP_TZ	Europe/Lisbon	Fuso da hora do jogo
+PVP_QUOTA	10	Batalhas por período (manhã/tarde/noite)
+PVP_SESSION	3	Máx. batalhas por sessão
+PVP_GRACE	4	Minutos de atraso ainda aceites
+Ver plano do dia:
 
-Sem `accounts.conf`, ainda podes correr uma conta em primeiro plano, com login interactivo:
+bash pvp_plano.sh
+Assault (Abrigo)
+Variável	Default	Descrição
+ASSAULT_GROUP	y	Plano de grupo multi-conta
+ASSAULT_GROUP_TIME	10:45	Hora do jogo para ataque em grupo
+ASSAULT_GROUP_MAX_POWER	2500	Abaixo disto = conta “fraca” (só em grupo)
+ASSAULT_COOLDOWN_H	20	Horas reais após destruir o abrigo
+ASSAULT_GROUP_MIN	2	Mínimo de membros para iniciar
+ASSAULT_GROUP_WAIT	240	Segundos a esperar pelo grupo
+ASSAULT_MIN_MEMBERS	1	Lobby solo (contas fortes)
+Contas fracas (< 2500 poder) só atacam no horário de grupo; o líder (patente/exp) inicia.
 
-```bash
-./play.sh --single
-```
+Hazzle (Squad Battle)
+Variável	Default	Descrição
+HAZZLE_MAX_BATTLES	5	Limite diário
+HAZZLE_BUFF	n	Buff com Glória: n / 1 / 2 / 3
+Tarefas (doar ouro no HQ)
+Variável	Default	Descrição
+TAREFAS_DOAR_OURO	y	Activar doação
+TAREFAS_OURO_QTD	10	Ouro por dia (10, 20, 30…)
+Contas que não devem gastar ouro: FUNC_tarefas=n ou TAREFAS_DOAR_OURO=n.
 
-Os dados ficam em `.tmp/` dentro da pasta do bot.
+DB (batalha de divisões)
+Variável	Default	Descrição
+DB_TIME	20:50	Hora aproximada (hora do jogo)
+DB_ENTER	90	Segundos antes do início para entrar em espera
+DB_IMMINENT	300	Janela de ciclo curto
+(Requer db.sh na pasta do bot.)
 
----
+Moedas
+Variável	Default	Descrição
+MOEDAS_MAX	8	Máx. cliques por passagem
+Prioridade do ciclo
+PvP (se houver slot / grace)
+CW / DM / PvE / Hazzle / DB (combate ou timer curto)
+Assault grupo (tick no horário fixo)
+Manutenção: batalha normal → missões → base → escolta → divisão → tarefas → assault → hazzle
+Sleep (curto se batalha iminente; acorda cedo para PvP/Assault)
+Logs
+tail -f ~/.wartank/accounts/NOME/bot.log
+./painel.sh log NOME
+./painel.sh follow NOME
+Prefixos úteis: [battle], [pvp], [cw], [assault], [hazzle], [db], [tarefas], [moedas], [run].
 
-## 9 — Actualizar
-
-```bash
+Dicas 24/7 (notebook / WSL)
+Evitar suspensão do PC (energia / “sono”).
+Intervalo entre arranque de contas: WT_STAGGER=30 ./play.sh
+Conta em erro: ./painel.sh → restart, ou regravar password no setup.
+Após git pull, chmod +x *.sh e reiniciar workers.
+Actualizar
+cd ~/Wartank-Mult-Contas
 ./stop.sh
 git pull
 chmod +x *.sh
 ./play.sh
-```
+Ficheiros locais que podes ter só na máquina (não no repo antigo): db.sh, icones.sh, versões avançadas de assault.sh / painel.sh — não os apagues ao actualizar.
 
-As contas e configurações em `~/.wartank` não são afectadas.
-
----
-
-## 10 — Resolver problemas
-
-**Conta fica em `error` / reinicia em loop:** vê o log da conta. Causa mais comum: username ou password errados. Volta a correr `./setup.sh` opção 1 para a actualizar.
-
-**`conta 'X' nao existe`:** confirma o nome em `./setup.sh` (maiúsculas contam).
-
-**Conta "já a correr" mas não faz nada:** `./stop.sh USUARIO` e `./play.sh USUARIO`.
-
-**Processos soltos:** `./stop.sh` sem argumento também termina qualquer `wartank.sh` solto.
-
-**Erro de certificado (curl):** instala os certificados do sistema:
-
-```bash
-sudo apt install -y ca-certificates
-```
-
-**Bot não combate:** combustível baixo, ou `FUNC_battle=n` no `config.cfg` da conta.
-
-**Sessão expira com frequência:** o bot reconecta sozinho; após 3 falhas seguidas o worker sai e é reiniciado com espera.
-
-**Notebook em suspensão:** o WSL pára quando o Windows suspende. Nas opções de energia do Windows, desactiva a suspensão enquanto o bot corre.
-
----
-
-## 11 — Doações
-
-Se o bot te for útil e quiseres apoiar o desenvolvimento:
-
-**PayPal / contacto:** `ramirosh015@gmail.com`
-
----
-
-**Repositório:** [github.com/ramalhotimoteo1-oss/Wartank-Mult-Contas](https://github.com/ramalhotimoteo1-oss/Wartank-Mult-Contas)
+Avisos
+Uso por tua conta e risco. Respeita as regras do jogo.
+Credenciais ficam em texto ofuscado (base64) no teu home — protege o sistema.
+O HTML do jogo muda; se um módulo falhar, guarda a página (tmp/*.html) e ajusta os padrões.
+Licença / crédito
+Projecto comunitário para automação pessoal em wartank-pt.net.
+Não afiliado à Overmobile.
