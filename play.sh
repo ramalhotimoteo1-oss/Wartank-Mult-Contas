@@ -54,7 +54,9 @@ single() {
 }
 
 case "$1" in
-  --status) status; exit 0 ;;
+  --status)
+  if [ -f "$BOT_DIR/painel.sh" ]; then bash "$BOT_DIR/painel.sh" status; else status; fi
+  exit 0 ;;
   --single) single; exit 0 ;;
 esac
 
