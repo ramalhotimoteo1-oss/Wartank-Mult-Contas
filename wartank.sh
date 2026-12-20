@@ -43,13 +43,21 @@ _load login.sh
 _load hangar.sh
 _load missions.sh
 _load battle.sh
+_load moedas.sh
 _load pvp.sh
 _load pve.sh
 _load cw.sh
 _load dm.sh
+_load hazzle.sh
 _load convoy.sh
 _load base.sh
 _load company.sh
+_load tarefas.sh
+if [ -f "$BOT_DIR/db.sh" ]; then
+  _load db.sh
+else
+  echo "[warn] db.sh nao encontrado — batalha de divisoes desligada"
+fi
 _load assault.sh
 _load run.sh
 
