@@ -1,11 +1,17 @@
 #!/bin/bash
-# combat_common.sh — Funcoes partilhadas de combate v2.2.0
+# combat_common.sh — Funcoes partilhadas de combate v2.3.0
 #
-# ALTERACOES v2.2.0:
-#   + Apos contagem: SEM hangar + sleep 10s (reduz atraso a entrar na guerra)
-#   + Poll mais frequente nos ultimos 60s (3–10s em vez de 25s)
-#   + COMBAT_WAIT_MAX default 105s (~1 min 45 s)
-#   + Disparo continua 6s (recarga do jogo)
+# ALTERACOES v2.3.0:
+#   + COMBAT_WAIT_MAX default 210s (3.5 min) — entra na espera mais cedo
+#   + Poll agressivo: 1s nos ultimos 8s, 2s ate 20s, 4s ate 45s, 8s ate 90s
+#   + Usa fetch_page_fast no poll (sem sleep_rand extra)
+#   + battle_timer_secs() — le timer da pagina sem bloquear (para o scheduler)
+#   + Reduz atraso de entrada em batalhas curtas (~5 min)
+#
+# v2.2.0:
+#   + Apos contagem: SEM hangar + sleep 10s
+#   + Poll mais frequente nos ultimos 60s
+#   + COMBAT_WAIT_MAX default 105s
 #
 # v2.1.0:
 #   + Timer longo nao bloqueia o ciclo do bot
@@ -15,8 +21,10 @@
 #   + combat_loop com repair/manobra
 
 # Segundos maximos a esperar num timer antes de desistir e voltar ao ciclo
-# 105 ≈ 1 min 45 s — entra na espera perto do inicio da guerra
-COMBAT_WAIT_MAX="${COMBAT_WAIT_MAX:-105}"
+# 210 ≈ 3.5 min — cobre a maior parte das contagens de CW/DM/PvE
+COMBAT_WAIT_MAX="${COMBAT_WAIT_MAX:-210}"
+# Abaixo deste valor o scheduler considera "batalha iminente" e salta manutencao
+COMBAT_IMMINENT_SECS="${COMBAT_IMMINENT_SECS:-300}"
 
 # ── get_player_hp — leitura unificada de HP do jogador ────────
 # Uso: get_player_hp MODE
@@ -52,7 +60,22 @@ get_player_hp() {
   echo "$hp"
 }
 
-# ── wait_battle_timer — aguarda contagem CURTA e entra em combate ──
+# ── battle_timer_secs — le segundos restantes de um timer na pagina actual ──
+# Uso: battle_timer_secs "Start in"   ou   battle_timer_secs "ate o inicio"
+# Imprime o numero de segundos, ou vazio se nao houver timer.
+battle_timer_secs() {
+  local time_pattern="$1"
+  local time_str hh mm ss
+  time_str=$(grep -o -E "${time_pattern} [0-9]{2}:[0-9]{2}:[0-9]{2}" \
+    "$SRC" 2>/dev/null | head -n1)
+  [ -z "$time_str" ] && return 0
+  hh=$(echo "$time_str" | grep -o -E '[0-9]{2}:[0-9]{2}:[0-9]{2}' | cut -d: -f1)
+  mm=$(echo "$time_str" | grep -o -E '[0-9]{2}:[0-9]{2}:[0-9]{2}' | cut -d: -f2)
+  ss=$(echo "$time_str" | grep -o -E '[0-9]{2}:[0-9]{2}:[0-9]{2}' | cut -d: -f3)
+  echo $(( 10#$hh * 3600 + 10#$mm * 60 + 10#$ss ))
+}
+
+# ── wait_battle_timer — aguarda contagem e entra em combate ──
 # Uso: wait_battle_timer tag page time_pattern atk_grep fight_func
 #
 # Retorno:
@@ -82,20 +105,27 @@ wait_battle_timer() {
   echo "[${tag}] ${time_str} (${seconds_left}s) — a aguardar inicio"
 
   while [ "$seconds_left" -gt 0 ] 2>/dev/null; do
-    # Poll mais frequente perto do fim (menos atraso a entrar)
-    local wait_this=20
-    if [ "$seconds_left" -le 15 ]; then
-      wait_this=3
-    elif [ "$seconds_left" -le 30 ]; then
-      wait_this=5
-    elif [ "$seconds_left" -le 60 ]; then
-      wait_this=10
+    # Poll agressivo perto do fim (minimiza atraso de entrada)
+    local wait_this=12
+    if [ "$seconds_left" -le 8 ]; then
+      wait_this=1
+    elif [ "$seconds_left" -le 20 ]; then
+      wait_this=2
+    elif [ "$seconds_left" -le 45 ]; then
+      wait_this=4
+    elif [ "$seconds_left" -le 90 ]; then
+      wait_this=8
     fi
     [ "$wait_this" -gt "$seconds_left" ] && wait_this=$seconds_left
     [ "$wait_this" -lt 1 ] && wait_this=1
 
     sleep "${wait_this}s"
-    fetch_page "$page"
+    # fetch_page_fast: sem sleep_rand extra (critico para nao chegar atrasado)
+    if command -v fetch_page_fast >/dev/null 2>&1; then
+      fetch_page_fast "$page"
+    else
+      fetch_page "$page"
+    fi
 
     if grep -q "$atk_grep" "$SRC" 2>/dev/null; then
       echo "[${tag}] combate iniciado durante espera"
@@ -120,21 +150,28 @@ wait_battle_timer() {
     echo "[${tag}] ${seconds_left}s..."
   done
 
-  # Contagem zerou — SEM hangar nem sleep 10s (era o atraso extra)
-  # Vai directo a pagina e poll rapido ate os controlos aparecerem
+  # Contagem zerou — directo a pagina, poll rapido ate os controlos
   echo "[${tag}] contagem zerou — a entrar em combate"
-  fetch_page "$page"
+  if command -v fetch_page_fast >/dev/null 2>&1; then
+    fetch_page_fast "$page"
+  else
+    fetch_page "$page"
+  fi
   if grep -q "$atk_grep" "$SRC" 2>/dev/null; then
     echo "[${tag}] controles disponiveis — a combater"
     $fight_func
     return 0
   fi
 
-  local prep=$(( $(date +%s) + 20 ))
-  echo "[${tag}] a aguardar preparacao (max 20s)..."
+  local prep=$(( $(date +%s) + 15 ))
+  echo "[${tag}] a aguardar preparacao (max 15s)..."
   while [ "$(date +%s)" -lt "$prep" ]; do
-    sleep 2s
-    fetch_page "$page"
+    sleep 1s
+    if command -v fetch_page_fast >/dev/null 2>&1; then
+      fetch_page_fast "$page"
+    else
+      fetch_page "$page"
+    fi
     if grep -q "$atk_grep" "$SRC" 2>/dev/null; then
       echo "[${tag}] controles disponiveis — a combater"
       $fight_func
@@ -178,6 +215,13 @@ combat_loop() {
       rep_pat='dm\?[0-9]+-[0-9]+\.ILinkListener-currentControl-buttons-repairLink'
       man_pat='dm\?[0-9]+-[0-9]+\.ILinkListener-currentControl-buttons-maneuverLink'
       esc_pat='dm\?[0-9]+-[0-9]+\.ILinkListener-currentControl-escape'
+      ;;
+    hazzle)
+      # Squad/Team battle — padroes flexiveis
+      atk_pat='hazzle\?[0-9]+-[0-9]+\.ILinkListener[^"]*attackRegularShellLink'
+      rep_pat='hazzle\?[0-9]+-[0-9]+\.ILinkListener[^"]*repairLink'
+      man_pat='hazzle\?[0-9]+-[0-9]+\.ILinkListener[^"]*maneuverLink'
+      esc_pat='hazzle\?[0-9]+-[0-9]+\.ILinkListener[^"]*escape'
       ;;
   esac
 
@@ -258,5 +302,9 @@ combat_loop() {
   done
 
   echo "[${tag}] fim: $shots disparos"
+
+  # Moedas tambem podem aparecer apos EXP de CW/DM/PvE
+  moedas_collect 2>/dev/null || true
+
   go_hangar
 }
