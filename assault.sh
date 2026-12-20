@@ -9,6 +9,18 @@
 #   + Debug de atk apos cada disparo
 
 # ============================================================
+# v6.1.0
+#   + Conta FRACA nunca ataca sozinha: so no plano de grupo (e so se houver
+#     ASSAULT_GROUP_MIN jogadores no pelotao; senao rejeita a missao)
+#   + O pelotao inicia quando estao todos OU passou ASSAULT_GROUP_WAIT e ha o minimo
+#     (quem tem o botao "Comecar o combate" e o comandante do pelotao)
+#   + Depois da luta so CONFERE a lista (nao volta a entrar num abrigo ainda de pe)
+#   + Entrada so no Abrigo (Blindage); sem fallback para outra missao
+#   + Contas fortes nao entram na janela do grupo (evita ficar presas no pelotao fraco)
+#   + Lobby normal tambem reconhece combate/contagem; sem botao de iniciar = sai
+#   + Sem busca de patentes: quem tem o botao "Comecar o combate" e o comandante
+#     do pelotao (decidido pelo jogo); as demais so acompanham
+#
 # v6.0.0
 #   + Recarga: grava a hora da ultima destruicao (20h) e so volta a tentar depois
 #   + Plano de grupo (multi-contas): contas com poder < 2500 da mesma divisao
@@ -20,11 +32,11 @@
 #   ASSAULT_GROUP_TIME="10:45" hora do jogo
 #   ASSAULT_GROUP_MAX_POWER=2500
 #   ASSAULT_COOLDOWN_H=20
-#   ASSAULT_GROUP_WAIT=150     s que o lider espera pelos membros
+#   ASSAULT_GROUP_WAIT=240     s que o comandante espera pelos membros
+#   ASSAULT_GROUP_MIN=2        minimo de jogadores para iniciar o grupo
+#   ASSAULT_GROUP_BLOCK=900    s apos o horario do grupo em que as fortes nao entram
 #   ASSAULT_GROUP_GRACE=6      min de tolerancia para conta atrasada
 #   ASSAULT_STOP_BEFORE=1      min antes do proximo evento (0 desliga)
-#   DIV_RANK="general"         (opcional) forca a patente desta conta
-#   DIV_EXP=12345              (opcional) forca a experiencia desta conta
 # ============================================================
 
 ASSAULT_LAST_DESTROY=0   # epoch da ultima destruicao (so uma; a nova apaga a anterior)
@@ -118,6 +130,29 @@ _as_mark_unavailable() {
   fi
 }
 
+# Link "Entrar" do Abrigo (bloco com Blindage.png). Vazio se nao houver.
+_as_abrigo_link() {
+  awk '
+    /Blindage/ { seen=1 }
+    seen && match($0, /assault\?[0-9]+-[0-9]+\.ILinkListener-allAssaults-assaults-[0-9]+-joinLink/) {
+      print substr($0, RSTART, RLENGTH); exit }
+    seen && /trnt-block/ { exit }' "$SRC" 2>/dev/null
+}
+
+# Depois da luta: confere a lista SEM voltar a entrar
+_assault_probe() {
+  fetch_page "/company/assault"
+  _session_active || return 0
+  cp "$SRC" "$TMP/assault_probe.html" 2>/dev/null
+  if grep -q 'allAssaults-assaults' "$SRC" 2>/dev/null; then
+    if [ -n "$(_as_abrigo_link)" ]; then
+      echo "[assault] abrigo ainda de pe — nova tentativa so no proximo plano"
+    else
+      _as_mark_unavailable
+    fi
+  fi
+}
+
 # Fim de luta: guarda a hora; no plano de grupo confirma logo se foi destruido
 _assault_finish() {
   local shots="$1"
@@ -129,7 +164,7 @@ _assault_finish() {
      [ "${shots:-0}" -ge 1 ] 2>/dev/null; then
     _AS_PROBING=1
     echo "[assault] a confirmar estado do abrigo"
-    _assault_run
+    _assault_probe
     _AS_PROBING=0
   fi
 }
@@ -149,27 +184,9 @@ _as_cap() {
 }
 
 # ── Plano de grupo: informacao partilhada entre contas ───────
-_as_rank_weight() {
-  local r
-  r=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed 's/[íì]/i/g;s/[ãáâà]/a/g;s/[éê]/e/g;s/[óô]/o/g;s/ú/u/g;s/ç/c/g')
-  case "$r" in
-    *lider*|*leader*|*comandante*|*chefe*) echo 100 ;;
-    *adjunto*|*vice*|*deputy*)             echo 90 ;;
-    *general*)                             echo 80 ;;
-    *coronel*)                             echo 70 ;;
-    *major*)                               echo 60 ;;
-    *capitao*)                             echo 50 ;;
-    *tenente*)                             echo 40 ;;
-    *sargento*)                            echo 30 ;;
-    *cabo*)                                echo 20 ;;
-    *soldado*|*recruta*|*novato*)          echo 10 ;;
-    *)                                     echo 0 ;;
-  esac
-}
-
 # Publica (a cada 5 min) divisao, patente, nivel e se a conta e "fraca"
 _as_publish_info() {
-  local now f divname key rank rankw weak name slug dir lvl
+  local now f divname key weak name slug dir
   now=$(_as_now)
   [ $(( now - _AS_PUB_TS )) -lt 300 ] && return 0
   f="$TMP/company_page.html"
@@ -179,13 +196,6 @@ _as_publish_info() {
   [ -z "$divname" ] && return 0
   key="$(printf '%s' "$divname" | tr -c 'A-Za-z0-9' '_' | cut -c1-24)_$(printf '%s' "$divname" | cksum | cut -d' ' -f1)"
 
-  rank="${DIV_RANK:-}"
-  if [ -z "$rank" ] && [ -n "$PLAYER_ID" ]; then
-    rank=$(grep -o -E "ID ${PLAYER_ID}\)[ ,]*[^<(]{2,25}" "$f" | head -n1 \
-      | sed -E "s/^ID ${PLAYER_ID}\)[ ,]*//")
-  fi
-  rankw=$(_as_rank_weight "$rank")
-
   weak=0
   if [[ "$TANK_POWER" =~ ^[0-9]+$ ]] && \
      [ "$TANK_POWER" -lt "${ASSAULT_GROUP_MAX_POWER:-2500}" ]; then weak=1; fi
@@ -194,11 +204,10 @@ _as_publish_info() {
 
   name="${WT_ACCOUNT:-${PLAYER_ID:-conta}}"
   slug=$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.-' '_')
-  lvl="${DIV_EXP:-${PLAYER_LEVEL:-0}}"
   dir="$(_as_shared_dir)/$key"
   mkdir -p "$dir" || return 0
-  printf 'TS=%s\nNAME=%s\nWEAK=%s\nRANKW=%s\nRANK=%s\nEXP=%s\nPOWER=%s\n' \
-    "$now" "$name" "$weak" "$rankw" "$rank" "$lvl" "${TANK_POWER:-}" > "$dir/$slug.info"
+  printf 'TS=%s\nNAME=%s\nWEAK=%s\nRANKW=0\nRANK=\nEXP=0\nPOWER=%s\n' \
+    "$now" "$name" "$weak" "${TANK_POWER:-}" > "$dir/$slug.info"
   _AS_DIVKEY="$key"
   _AS_PUB_TS="$now"
 }
@@ -222,11 +231,6 @@ _as_members() {
   done
 }
 
-# Lider: maior patente > maior experiencia > nome
-_as_leader() {
-  _as_members | sort -t$'\t' -k1,1nr -k2,2nr -k3,3 | head -n1 | cut -f3
-}
-
 # Esta conta faz parte de um grupo (fraca + pelo menos 1 parceira)?
 _as_group_eligible() {
   [ "${ASSAULT_GROUP:-y}" = "y" ] || return 1
@@ -242,6 +246,23 @@ _as_group_slot_epoch() {
   local now="$1" day
   day=$(_pvp_date -d "@$now" +%F)
   _pvp_date -d "$day ${ASSAULT_GROUP_TIME:-10:45}" +%s
+}
+
+# 0 = fraca | 1 = forte | 2 = poder desconhecido
+_as_is_weak() {
+  [[ "$TANK_POWER" =~ ^[0-9]+$ ]] || return 2
+  [ "$TANK_POWER" -lt "${ASSAULT_GROUP_MAX_POWER:-2500}" ] && return 0
+  return 1
+}
+
+# Ha grupo de fracas e estamos na janela [horario-5min, horario+BLOCK]?
+_as_group_window_busy() {
+  local now="$1" slot n
+  [ -n "$_AS_DIVKEY" ] || return 1
+  n=$(_as_members | wc -l)
+  [ "$n" -ge 2 ] || return 1
+  slot=$(_as_group_slot_epoch "$now")
+  [ "$now" -ge $(( slot - 300 )) ] && [ "$now" -le $(( slot + ${ASSAULT_GROUP_BLOCK:-900} )) ]
 }
 
 # Segundos ate ao plano de grupo (vazio se nao aplicavel) — usado no func_sleep
@@ -265,7 +286,7 @@ assault_group_tick() {
   _as_publish_info
   _as_group_eligible || return 0
 
-  local now day slot grace leader n
+  local now day slot grace n
   now=$(_as_now)
   day=$(_pvp_date -d "@$now" +%F)
   slot=$(_as_group_slot_epoch "$now")
@@ -278,9 +299,8 @@ assault_group_tick() {
 
   if _as_in_cooldown "$now"; then return 0; fi
 
-  leader=$(_as_leader)
   n=$(_as_members | wc -l)
-  echo "[assault-grupo] ${ASSAULT_GROUP_TIME:-10:45} | membros: $n | lider: $leader"
+  echo "[assault-grupo] ${ASSAULT_GROUP_TIME:-10:45} | membros: $n"
   ASSAULT_GROUP_ACTIVE=1
   _AS_PROBING=0
   _assault_run
@@ -294,11 +314,24 @@ assault_mode() {
   local now
   now=$(_as_now)
 
+  # Conta FRACA: nunca ataca sozinha — so no plano de grupo (assault_group_tick)
+  if [ "${ASSAULT_GROUP:-y}" = "y" ]; then
+    local wk
+    _as_is_weak; wk=$?
+    if [ "$wk" -ne 1 ]; then
+      if [ $(( now - _AS_MSG_TS )) -ge 1800 ]; then
+        _AS_MSG_TS="$now"
+        [ "$wk" -eq 0 ] && echo "[assault] conta fraca (poder ${TANK_POWER}) — so no plano de grupo" \
+                        || echo "[assault] poder desconhecido — aguarda"
+      fi
+      return 0
+    fi
+    # Forte: nao entra na janela do grupo (evita ficar presa no pelotao das fracas)
+    if _as_group_window_busy "$now"; then return 0; fi
+  fi
+
   _as_in_cooldown "$now" && return 0
   [ "$now" -lt "$ASSAULT_NEXT" ] && return 0
-
-  # Conta fraca com parceiras: so ataca no horario fixo do grupo
-  _as_group_eligible && return 0
 
   ASSAULT_GROUP_ACTIVE=0
   _assault_run
@@ -347,17 +380,9 @@ _assault_run() {
 _assault_join() {
   local join_link
 
-  # Blindage.png = imagem do Abrigo Subterraneo (ASCII, sem problemas de encoding)
-  join_link=$(grep -B1 'Blindage' "$SRC" 2>/dev/null \
-    | grep -o -E \
-      'assault\?[0-9]+-[0-9]+\.ILinkListener-allAssaults-assaults-[0-9]+-joinLink' \
-    | head -n1)
-
-  # Fallback: ultimo joinLink da lista (Abrigo e sempre o ultimo)
-  [ -z "$join_link" ] && \
-    join_link=$(grep -o -E \
-      'assault\?[0-9]+-[0-9]+\.ILinkListener-allAssaults-assaults-[0-9]+-joinLink' \
-      "$SRC" | tail -n1)
+  # Blindage.png = imagem do Abrigo Subterraneo: o link e o primeiro joinLink
+  # DEPOIS dessa imagem, dentro do mesmo bloco. Sem fallback para outra missao.
+  join_link=$(_as_abrigo_link)
 
   if [ -z "$join_link" ]; then
     echo "[assault] sem joinLink"
@@ -398,18 +423,17 @@ _assault_join() {
 # ── Lobby: aguarda membros e inicia ──────────────────────────
 # ── Lobby do plano de grupo: o lider espera os membros e inicia ──
 _assault_lobby_group() {
-  local me leader expected now wait_s start_at fallback_at hard
+  local me expected now wait_s start_at hard min_group
   me="${WT_ACCOUNT:-${PLAYER_ID:-conta}}"
-  leader=$(_as_leader)
   expected=$(_as_members | wc -l)
+  [ "$expected" -gt 10 ] && expected=10          # pelotao: maximo 10
+  min_group="${ASSAULT_GROUP_MIN:-2}"
   now=$(_as_now)
-  wait_s="${ASSAULT_GROUP_WAIT:-150}"
+  wait_s="${ASSAULT_GROUP_WAIT:-240}"
   start_at=$(( now + wait_s ))
-  fallback_at=$(( start_at + 60 ))
-  hard=$(( now + wait_s + 240 ))
-  local am_leader=0 last_cur=""
-  [ "$leader" = "$me" ] && am_leader=1
-  echo "[assault-grupo] lobby | lider: $leader | esperados: $expected | eu lider: $am_leader"
+  hard=$(( start_at + 180 ))
+  local last_cur=""
+  echo "[assault-grupo] lobby | esperados: $expected | minimo: $min_group"
 
   while [ "$(_as_now)" -lt "$hard" ]; do
     if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
@@ -422,21 +446,16 @@ _assault_lobby_group() {
     local members cur start_link ref t
     members=$(grep -o -E 'Tanquistas: [0-9]+ de [0-9]+' "$SRC" | head -n1)
     cur=$(echo "$members" | grep -o -E '[0-9]+' | head -n1)
+    # So o comandante do pelotao (1o a entrar) tem o botao de iniciar
     start_link=$(grep -o -E \
       'assault\?[0-9]+-[0-9]+\.ILinkListener-overview-startBattleLink' \
       "$SRC" | head -n1)
     t=$(_as_now)
 
     if [ -n "$start_link" ]; then
-      if [ "$am_leader" = "1" ] && \
-         { [ "${cur:-0}" -ge "$expected" ] 2>/dev/null || [ "$t" -ge "$start_at" ]; }; then
-        echo "[assault-grupo] lider inicia (${cur:-?}/$expected)"
-      elif [ "$am_leader" = "0" ] && [ "$t" -ge "$fallback_at" ]; then
-        echo "[assault-grupo] lider ausente — a iniciar (${cur:-?}/$expected)"
-      else
-        start_link=""
-      fi
-      if [ -n "$start_link" ]; then
+      if [ "${cur:-0}" -ge "$expected" ] 2>/dev/null || \
+         { [ "$t" -ge "$start_at" ] && [ "${cur:-0}" -ge "$min_group" ] 2>/dev/null; }; then
+        echo "[assault-grupo] comandante inicia (${cur:-?}/$expected)"
         fetch_page "/company/$start_link"
         sleep_rand 1000 2000
         if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
@@ -459,7 +478,7 @@ _assault_lobby_group() {
     sleep 5s
   done
 
-  echo "[assault-grupo] timeout — a rejeitar"
+  echo "[assault-grupo] grupo incompleto (${cur:-0}/$min_group) — a rejeitar, sem atacar sozinho"
   local unapply
   unapply=$(grep -o -E \
     'assault\?[0-9]+-[0-9]+\.ILinkListener-overview-unapplyLink' \
@@ -475,6 +494,13 @@ _assault_lobby() {
 
   while [ "$(date +%s)" -lt "$timeout" ]; do
     local objective members current_members start_link ref
+
+    if grep -q 'control-buttons-attackRegularShellLink' "$SRC" 2>/dev/null; then
+      echo "[assault] combate iniciado"; _assault_fight; return
+    fi
+    if grep -q 'control-banner-refresh' "$SRC" 2>/dev/null; then
+      echo "[assault] contagem"; _assault_wait_countdown; return
+    fi
 
     objective=$(grep -o -E 'Objetivo: [^<]+' "$SRC" | sed 's/Objetivo: //' | head -n1)
     members=$(grep -o -E 'Tanquistas: [0-9]+ de [0-9]+' "$SRC" | head -n1)
